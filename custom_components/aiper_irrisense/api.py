@@ -1100,7 +1100,17 @@ class IrrisenseApi:
             # this and triggers a clean recreate.
             self._install_thread_excepthook()
 
-            if self._mqtt_client.connect():
+            connected = self._mqtt_client.connect()
+            if self._shutdown.is_set():
+                # disconnect() ran while we were building or connecting this
+                # client and may have found nothing to close. Left alone, it
+                # would outlive the unload and evict the reloaded entry's
+                # client, which connects with the same client id.
+                stale = self._take_mqtt_client()
+                if stale is not None:
+                    self._force_close_mqtt_client(stale)
+                return False
+            if connected:
                 self._mqtt_connected = True
                 _LOGGER.info("Connected to AWS IoT MQTT (Irrisense)")
                 return True
@@ -1156,6 +1166,17 @@ class IrrisenseApi:
             return
         self._thread_excepthook_installed = True
         _ensure_global_excepthook_installed()
+
+    def _take_mqtt_client(self) -> Any:
+        """Detach the current client so exactly one caller tears it down.
+
+        `disconnect()` and a `connect_mqtt()` that finishes after shutdown
+        can race for the same client.
+        """
+        with self._lock:
+            client, self._mqtt_client = self._mqtt_client, None
+            self._mqtt_connected = False
+        return client
 
     def _paho_client(self, client: Any = None) -> Any:
         """Reach the SDK's paho client behind an ``AWSIoTMQTTClient``.
@@ -1686,8 +1707,7 @@ class IrrisenseApi:
         # Stop any in-flight crash-shield retry first, so it can't recreate a
         # client behind an unloading config entry.
         self._shutdown.set()
-        client, self._mqtt_client = self._mqtt_client, None
-        self._mqtt_connected = False
+        client = self._take_mqtt_client()
         if client is not None:
             # Unconditional: after an eviction `_mqtt_connected` is already
             # False while the SDK's threads and sockets are very much alive,

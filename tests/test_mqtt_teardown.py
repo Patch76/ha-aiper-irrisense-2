@@ -202,6 +202,66 @@ def test_disconnect_blocks_further_mqtt_connects(client_api, monkeypatch):
     assert reached == [], "shutdown must short-circuit before building a client"
 
 
+def _patch_sdk_client(monkeypatch, on_connect):
+    """Make connect_mqtt() build a FakeClient whose connect() runs `on_connect`."""
+    mqttlib = pytest.importorskip("AWSIoTPythonSDK.MQTTLib")
+    built = []
+
+    class ConnectingClient(FakeClient):
+        def __init__(self, *args, **kwargs):
+            super().__init__(_dead_thread())
+            built.append(self)
+
+        def __getattr__(self, name):
+            if name.startswith("configure"):
+                return lambda *args, **kwargs: None
+            raise AttributeError(name)
+
+        def connect(self):
+            on_connect()
+            return True
+
+    monkeypatch.setattr(mqttlib, "AWSIoTMQTTClient", ConnectingClient)
+    return built
+
+
+def _ready_for_connect(api, monkeypatch, on_credentials=lambda: None):
+    api._identity_id = "id"
+    api._iot_endpoint = "endpoint.invalid"
+
+    def creds():
+        on_credentials()
+        return {"AccessKeyId": "a", "SecretKey": "s", "SessionToken": "t"}
+
+    monkeypatch.setattr(api, "_get_aws_credentials", creds)
+
+
+def test_unload_before_client_exists_does_not_leave_a_connected_client(
+    client_api, monkeypatch
+):
+    """disconnect() lands after the shutdown check but before the client is set."""
+    built = _patch_sdk_client(monkeypatch, on_connect=lambda: None)
+    _ready_for_connect(client_api, monkeypatch, on_credentials=client_api.disconnect)
+
+    assert client_api.connect_mqtt() is False
+
+    assert client_api._mqtt_client is None
+    assert client_api._mqtt_connected is False
+    assert len(built) == 1
+    assert built[0]._mqtt_core._event_consumer.stop_calls == 1
+
+
+def test_unload_during_connect_closes_the_client_once(client_api, monkeypatch):
+    built = _patch_sdk_client(monkeypatch, on_connect=lambda: client_api.disconnect())
+    _ready_for_connect(client_api, monkeypatch)
+
+    assert client_api.connect_mqtt() is False
+
+    assert client_api._mqtt_client is None
+    assert client_api._mqtt_connected is False
+    assert built[0]._mqtt_core._event_consumer.stop_calls == 1
+
+
 # --------------------------------------------------------------------------- #
 # excepthook dispatch
 # --------------------------------------------------------------------------- #

@@ -1101,16 +1101,7 @@ class IrrisenseApi:
             self._install_thread_excepthook()
 
             connected = self._mqtt_client.connect()
-            if self._shutdown.is_set():
-                # disconnect() ran while we were building or connecting this
-                # client and may have found nothing to close. Left alone, it
-                # would outlive the unload and evict the reloaded entry's
-                # client, which connects with the same client id.
-                stale = self._take_mqtt_client()
-                if stale is not None:
-                    self._force_close_mqtt_client(stale)
-                return False
-            if connected:
+            if connected and not self._shutdown.is_set():
                 self._mqtt_connected = True
                 _LOGGER.info("Connected to AWS IoT MQTT (Irrisense)")
                 return True
@@ -1121,6 +1112,17 @@ class IrrisenseApi:
         except Exception as err:
             _LOGGER.exception("MQTT connection failed: %r", err)
             return False
+        finally:
+            if self._shutdown.is_set():
+                # disconnect() ran while we were building or connecting this
+                # client and may have found nothing to close. Left alone, it
+                # would outlive the unload and evict the reloaded entry's
+                # client, which connects with the same client id. A connect()
+                # that raises needs this too: on a timeout the SDK's threads
+                # keep running.
+                stale = self._take_mqtt_client()
+                if stale is not None:
+                    self._force_close_mqtt_client(stale)
 
     def is_mqtt_connected(self) -> bool:
         return bool(self._mqtt_connected and self._mqtt_client)

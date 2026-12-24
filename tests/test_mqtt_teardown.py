@@ -251,6 +251,24 @@ def test_unload_before_client_exists_does_not_leave_a_connected_client(
     assert built[0]._mqtt_core._event_consumer.stop_calls == 1
 
 
+def test_unload_before_client_exists_closes_a_client_that_fails_to_connect(
+    client_api, monkeypatch
+):
+    """A connect() that times out leaves the SDK's threads running."""
+
+    def time_out():
+        raise TimeoutError("connect timed out")
+
+    built = _patch_sdk_client(monkeypatch, on_connect=time_out)
+    _ready_for_connect(client_api, monkeypatch, on_credentials=client_api.disconnect)
+
+    assert client_api.connect_mqtt() is False
+
+    assert client_api._mqtt_client is None
+    assert len(built) == 1
+    assert built[0]._mqtt_core._event_consumer.stop_calls == 1
+
+
 def test_unload_during_connect_closes_the_client_once(client_api, monkeypatch):
     built = _patch_sdk_client(monkeypatch, on_connect=lambda: client_api.disconnect())
     _ready_for_connect(client_api, monkeypatch)
